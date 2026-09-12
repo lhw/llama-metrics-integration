@@ -1,0 +1,138 @@
+# llama.cpp experimental dashboard (Home Assistant, core cards only)
+#
+# Import: Settings -> Dashboards -> (top-right kebab) -> "Import dashboard".
+#
+# Entity IDs below assume:
+#   - llama.cpp server host 192.168.1.197:8001  -> device "llama.cpp 192.168.1.197:8001"
+#   - GPU "NVIDIA GeForce RTX 4090"              -> device "NVIDIA GeForce RTX 4090"
+# HA derives each entity_id as <domain>.slugify("<device name> <entity name>").
+# If your host or GPU name differs, look up the real IDs in
+# Settings -> Devices & Services and swap the prefixes below.
+#
+# These are diagnostic entities disabled by default; enable each once so the
+# full dashboard has data (Settings -> Devices & Services -> device -> enable):
+#   sensor.llama_cpp_192_168_1_197_8001_requests_processing
+#   sensor.llama_cpp_192_168_1_197_8001_requests_deferred
+#   sensor.llama_cpp_192_168_1_197_8001_prompt_cache_size
+#   sensor.nvidia_geforce_rtx_4090_memory_utilization
+#   sensor.nvidia_geforce_rtx_4090_memory_total
+#   sensor.nvidia_geforce_rtx_4090_power_limit
+#   sensor.nvidia_geforce_rtx_4090_sm_clock
+#   sensor.nvidia_geforce_rtx_4090_fan_speed
+#
+# Design references:
+#   - rsesha/llama-cpp-dashboard: server + hardware split, threshold-coloured
+#     bars, live token-throughput and request-activity history.
+#   - oMLX /admin stats: cache utilisation, prefill/generation throughput,
+#     active vs waiting requests, two-tier (hot/cold) cache.
+# Not included: latency p50/p95/p99. The integration does not yet expose the
+# llama.cpp latency histograms those are computed from.
+
+title: llama.cpp
+views:
+  - path: llamacpp
+    title: llama.cpp
+    cards:
+      - type: vertical-stack
+        cards:
+          # ------------------------------ Server ------------------------------
+          - type: markdown
+            content: "## Server"
+          - type: grid
+            columns: 3
+            cards:
+              - type: stat-card
+                entity: sensor.llama_cpp_192_168_1_197_8001_prompt_throughput
+                name: Prompt throughput
+                trend: mean
+                hours_to_show: 6
+              - type: stat-card
+                entity: sensor.llama_cpp_192_168_1_197_8001_generation_throughput
+                name: Generation throughput
+                trend: mean
+                hours_to_show: 6
+              - type: stat-card
+                entity: sensor.llama_cpp_192_168_1_197_8001_requests_processing
+                name: Requests processing
+              - type: stat-card
+                entity: sensor.llama_cpp_192_168_1_197_8001_requests_deferred
+                name: Requests deferred
+              - type: stat-card
+                entity: sensor.llama_cpp_192_168_1_197_8001_prompt_cache_size
+                name: Prompt cache
+              - type: tile
+                entity: sensor.llama_cpp_192_168_1_197_8001_model
+                name: Model
+          - type: history-graph
+            title: Token throughput
+            hours_to_show: 6
+            entities:
+              - sensor.llama_cpp_192_168_1_197_8001_prompt_throughput
+              - sensor.llama_cpp_192_168_1_197_8001_generation_throughput
+          - type: history-graph
+            title: Requests
+            hours_to_show: 6
+            entities:
+              - sensor.llama_cpp_192_168_1_197_8001_requests_processing
+              - sensor.llama_cpp_192_168_1_197_8001_requests_deferred
+
+          # ----------------------------- Hardware -----------------------------
+          - type: markdown
+            content: "## Hardware"
+          - type: grid
+            columns: 3
+            cards:
+              - type: gauge
+                entity: sensor.nvidia_geforce_rtx_4090_gpu_utilization
+                name: GPU utilization
+                max: 100
+                severity:
+                  red: 90
+                  orange: 70
+              - type: stat-card
+                entity: sensor.nvidia_geforce_rtx_4090_memory_used
+                name: GPU memory
+              - type: stat-card
+                entity: sensor.nvidia_geforce_rtx_4090_temperature
+                name: Temperature
+              - type: stat-card
+                entity: sensor.nvidia_geforce_rtx_4090_power
+                name: Power
+              - type: stat-card
+                entity: sensor.nvidia_geforce_rtx_4090_sm_clock
+                name: SM clock
+              - type: tile
+                entity: sensor.nvidia_geforce_rtx_4090_gpu_name
+                name: GPU
+          - type: history-graph
+            title: GPU utilization & memory
+            hours_to_show: 6
+            entities:
+              - sensor.nvidia_geforce_rtx_4090_gpu_utilization
+              - sensor.nvidia_geforce_rtx_4090_memory_utilization
+          - type: history-graph
+            title: GPU temperature & power
+            hours_to_show: 6
+            entities:
+              - sensor.nvidia_geforce_rtx_4090_temperature
+              - sensor.nvidia_geforce_rtx_4090_power
+          - type: entities
+            title: GPU details
+            show_entity_icon: false
+            entities:
+              - sensor.nvidia_geforce_rtx_4090_memory_total
+              - sensor.nvidia_geforce_rtx_4090_power_limit
+              - sensor.nvidia_geforce_rtx_4090_sm_clock_max
+              - sensor.nvidia_geforce_rtx_4090_fan_speed
+
+          # ------------------------------ Slots -------------------------------
+          - type: markdown
+            content: "## Slots"
+          - type: entities
+            title: Slot 0
+            show_entity_icon: false
+            entities:
+              - binary_sensor.slot_0_active
+              - sensor.slot_0_context_size
+              - sensor.slot_0_prompt_tokens_processed
+              - sensor.slot_0_tokens_predicted
