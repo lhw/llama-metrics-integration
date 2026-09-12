@@ -6,6 +6,7 @@ from aioresponses import aioresponses
 from custom_components.llamacpp.const import CONF_LLAMA_URL, DOMAIN
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from tests.conftest import (
     LLAMA_URL,
@@ -73,3 +74,40 @@ async def test_no_gpu_device_when_unconfigured(hass) -> None:
     names = {d.name for d in devices}
     assert not any(name.startswith("GPU") or "RTX" in name for name in names)
     assert "llama.cpp 10.0.0.5:8001" in names
+
+
+async def test_two_entries_get_distinct_entities(hass) -> None:
+    """Two entries must not collide on unique_id / device binding."""
+    entries = {}
+    for host in ("10.0.0.5:8001", "10.0.0.6:8001"):
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=host,
+            unique_id=f"http://{host}",
+            data={CONF_LLAMA_URL: f"http://{host}"},
+        )
+        entry.add_to_hass(hass)
+        with aioresponses() as mocked:
+            mocked.get(f"http://{host}/metrics", body=SAMPLE_METRICS, repeat=True)
+            mocked.get(f"http://{host}/slots", payload=SAMPLE_SLOTS, repeat=True)
+            mocked.get(f"http://{host}/props", payload=SAMPLE_PROPS, repeat=True)
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+        entries[host] = entry
+
+    registry = er.async_get(hass)
+    entity_ids = {}
+    device_ids = {}
+    for host, entry in entries.items():
+        entity_id = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{host}:model_alias"
+        )
+        assert entity_id is not None, f"{host} has no model_alias entity"
+        reg_entry = registry.async_get(entity_id)
+        # The entity belongs to its own entry and its own device.
+        assert reg_entry.config_entry_id == entry.entry_id
+        entity_ids[host] = entity_id
+        device_ids[host] = reg_entry.device_id
+
+    assert len(set(entity_ids.values())) == 2
+    assert len(set(device_ids.values())) == 2

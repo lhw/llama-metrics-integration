@@ -91,6 +91,7 @@ class LlamaMetricSensor(CoordinatorEntity[LlamaCPPCoordinator], SensorEntity):
         self,
         coordinator: LlamaCPPCoordinator,
         device_info: dict[str, Any],
+        scope: str,
         key: str,
     ) -> None:
         super().__init__(coordinator)
@@ -111,7 +112,7 @@ class LlamaMetricSensor(CoordinatorEntity[LlamaCPPCoordinator], SensorEntity):
         self._attr_entity_category = category
         self.entity_registry_enabled_default = enabled
         self._key = key
-        self._attr_unique_id = f"{key}"
+        self._attr_unique_id = f"{scope}:{key}"
         self._attr_device_info = device_info
 
     @property
@@ -129,13 +130,14 @@ class LlamaInfoSensor(CoordinatorEntity[LlamaCPPCoordinator], SensorEntity):
         self,
         coordinator: LlamaCPPCoordinator,
         device_info: dict[str, Any],
+        scope: str,
         key: str,
         name: str,
     ) -> None:
         super().__init__(coordinator)
         self._key = key
         self._attr_name = name
-        self._attr_unique_id = f"{key}"
+        self._attr_unique_id = f"{scope}:{key}"
         self._attr_device_info = device_info
 
     @property
@@ -153,6 +155,7 @@ class SlotSensor(CoordinatorEntity[LlamaCPPCoordinator], SensorEntity):
         self,
         coordinator: LlamaCPPCoordinator,
         device_info: dict[str, Any],
+        scope: str,
         slot_id: Any,
         attr: str,
         name: str,
@@ -163,7 +166,7 @@ class SlotSensor(CoordinatorEntity[LlamaCPPCoordinator], SensorEntity):
         self._attr = attr
         self._attr_name = name
         self._attr_native_unit_of_measurement = unit
-        self._attr_unique_id = f"slot-{slot_id}:{attr}"
+        self._attr_unique_id = f"{scope}:slot-{slot_id}:{attr}"
         self._attr_device_info = device_info
 
     @property
@@ -183,6 +186,7 @@ class GpuMetricSensor(CoordinatorEntity[GpuCoordinator], SensorEntity):
         self,
         coordinator: GpuCoordinator,
         device_info: dict[str, Any],
+        scope: str,
         key: str,
     ) -> None:
         super().__init__(coordinator)
@@ -195,7 +199,7 @@ class GpuMetricSensor(CoordinatorEntity[GpuCoordinator], SensorEntity):
         self._attr_entity_category = category
         self.entity_registry_enabled_default = enabled
         self._key = key
-        self._attr_unique_id = f"gpu:{key}"
+        self._attr_unique_id = f"{scope}:gpu:{key}"
         self._attr_device_info = device_info
 
     @property
@@ -220,15 +224,17 @@ async def async_setup_entry(
 
     # 1. /metrics — one sensor per labelled series the server emitted.
     for key in sorted(data.get("metrics", {})):
-        entities.append(LlamaMetricSensor(llama, main_info, key))
+        entities.append(LlamaMetricSensor(llama, main_info, host, key))
 
     # 2. /props — a few informational sensors.
     if props.get("model_alias") is not None:
-        entities.append(LlamaInfoSensor(llama, main_info, "model_alias", "Model"))
+        entities.append(LlamaInfoSensor(llama, main_info, host, "model_alias", "Model"))
     if props.get("model_ftype") is not None:
-        entities.append(LlamaInfoSensor(llama, main_info, "model_ftype", "Model type"))
+        entities.append(
+            LlamaInfoSensor(llama, main_info, host, "model_ftype", "Model type")
+        )
     if props.get("total_slots") is not None:
-        entities.append(LlamaInfoSensor(llama, main_info, "total_slots", "Slots"))
+        entities.append(LlamaInfoSensor(llama, main_info, host, "total_slots", "Slots"))
 
     # 3. /slots — a subdevice per slot, with sensors for the fields it serves.
     for slot in data.get("slots", []):
@@ -236,13 +242,15 @@ async def async_setup_entry(
         slot_info = _slot_device_info(host, slot_id)
         for attr, name, unit in SLOT_SENSOR_DEFS:
             if attr in slot:
-                entities.append(SlotSensor(llama, slot_info, slot_id, attr, name, unit))
+                entities.append(
+                    SlotSensor(llama, slot_info, host, slot_id, attr, name, unit)
+                )
 
     # 4. GPU — separate device when configured.
     if gpu is not None:
         gpu_host = gpu_host_of(entry)
         gpu_info = _gpu_device_info(gpu_host, gpu.data)
         for key in GPU_METRICS:
-            entities.append(GpuMetricSensor(gpu, gpu_info, key))
+            entities.append(GpuMetricSensor(gpu, gpu_info, host, key))
 
     async_add_entities(entities)

@@ -26,10 +26,13 @@ class LlamaSleepingBinary(CoordinatorEntity[LlamaCPPCoordinator], BinarySensorEn
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(
-        self, coordinator: LlamaCPPCoordinator, device_info: dict[str, Any]
+        self,
+        coordinator: LlamaCPPCoordinator,
+        device_info: dict[str, Any],
+        scope: str,
     ) -> None:
         super().__init__(coordinator)
-        self._attr_unique_id = "sleeping"
+        self._attr_unique_id = f"{scope}:sleeping"
         self._attr_device_info = device_info
 
     @property
@@ -50,10 +53,13 @@ class LlamaHostOnlineBinary(CoordinatorEntity[LlamaCPPCoordinator], BinarySensor
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(
-        self, coordinator: LlamaCPPCoordinator, device_info: dict[str, Any]
+        self,
+        coordinator: LlamaCPPCoordinator,
+        device_info: dict[str, Any],
+        scope: str,
     ) -> None:
         super().__init__(coordinator)
-        self._attr_unique_id = "online"
+        self._attr_unique_id = f"{scope}:online"
         self._attr_device_info = device_info
 
     @property
@@ -75,6 +81,7 @@ class SlotBinary(CoordinatorEntity[LlamaCPPCoordinator], BinarySensorEntity):
         self,
         coordinator: LlamaCPPCoordinator,
         device_info: dict[str, Any],
+        scope: str,
         slot_id: Any,
         attr: str,
         name: str,
@@ -85,7 +92,7 @@ class SlotBinary(CoordinatorEntity[LlamaCPPCoordinator], BinarySensorEntity):
         self._attr = attr
         self._attr_name = name
         self._attr_device_class = device_class
-        self._attr_unique_id = f"slot-{slot_id}:{attr}"
+        self._attr_unique_id = f"{scope}:slot-{slot_id}:{attr}"
         self._attr_device_info = device_info
 
     @property
@@ -108,8 +115,8 @@ async def async_setup_entry(
     main_info = _main_device_info(host, props, llama.base_url)
 
     entities: list[BinarySensorEntity] = [
-        LlamaHostOnlineBinary(llama, main_info),
-        LlamaSleepingBinary(llama, main_info),
+        LlamaHostOnlineBinary(llama, main_info, host),
+        LlamaSleepingBinary(llama, main_info, host),
     ]
 
     for slot in data.get("slots", []):
@@ -120,6 +127,7 @@ async def async_setup_entry(
                 SlotBinary(
                     llama,
                     slot_info,
+                    host,
                     slot_id,
                     "is_processing",
                     "Active",
@@ -131,6 +139,7 @@ async def async_setup_entry(
                 SlotBinary(
                     llama,
                     slot_info,
+                    host,
                     slot_id,
                     "speculative",
                     "Speculative",
