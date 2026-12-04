@@ -13,6 +13,7 @@ from tests.conftest import (
     SAMPLE_METRICS,
     SAMPLE_PROPS,
     SAMPLE_SLOTS,
+    SCOPE,
     get_state,
 )
 
@@ -111,3 +112,40 @@ async def test_two_entries_get_distinct_entities(hass) -> None:
 
     assert len(set(entity_ids.values())) == 2
     assert len(set(device_ids.values())) == 2
+
+
+async def test_every_entity_unique_id_is_scoped(hass, loaded_entry) -> None:
+    """No entity may use an unscoped unique_id (they collide across entries)."""
+    registry = er.async_get(hass)
+    entries = er.async_entries_for_config_entry(registry, loaded_entry.entry_id)
+    assert entries, "no entities registered"
+    unscoped = [e.unique_id for e in entries if not e.unique_id.startswith(f"{SCOPE}:")]
+    assert not unscoped, f"unscoped unique_ids: {sorted(unscoped)}"
+
+
+async def test_metric_appearing_later_gets_a_sensor(
+    hass, loaded_entry, mock_endpoints
+) -> None:
+    """A server swap behind the same URL can introduce new metrics."""
+    registry = er.async_get(hass)
+    unique_id = f"{SCOPE}:llamacpp:prompt_tokens_cached_total"
+    assert registry.async_get_entity_id("sensor", DOMAIN, unique_id) is None
+
+    mock_endpoints.clear()
+    mock_endpoints.get(
+        f"{LLAMA_URL}/metrics",
+        body=SAMPLE_METRICS + "llamacpp:prompt_tokens_cached_total 12\n",
+        repeat=True,
+    )
+    mock_endpoints.get(f"{LLAMA_URL}/slots", payload=SAMPLE_SLOTS, repeat=True)
+    mock_endpoints.get(f"{LLAMA_URL}/props", payload=SAMPLE_PROPS, repeat=True)
+    coordinator = loaded_entry.runtime_data["llama"]
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    await coordinator.async_refresh()  # must not add it twice
+    await hass.async_block_till_done()
+
+    entity_id = registry.async_get_entity_id("sensor", DOMAIN, unique_id)
+    state = hass.states.get(entity_id)
+    assert float(state.state) == 12
+    assert state.attributes["state_class"] == "total_increasing"

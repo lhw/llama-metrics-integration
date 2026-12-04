@@ -66,6 +66,13 @@ LLAMACPP_METRICS: dict[str, MetricDef] = {
         state_class=SensorStateClass.TOTAL_INCREASING,
         front=True,
     ),
+    # Not served by every build (upstream and BeeLlama >= v0.4.8 do).
+    "llamacpp:prompt_tokens_cached_total": MetricDef(
+        name="Cached prompt tokens",
+        unit="tokens",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        front=True,
+    ),
     "llamacpp:tokens_predicted_total": MetricDef(
         name="Generated tokens",
         unit="tokens",

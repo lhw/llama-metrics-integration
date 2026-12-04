@@ -6,7 +6,7 @@ from typing import Any
 
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -222,9 +222,21 @@ async def async_setup_entry(
 
     entities: list[SensorEntity] = []
 
-    # 1. /metrics — one sensor per labelled series the server emitted.
-    for key in sorted(data.get("metrics", {})):
-        entities.append(LlamaMetricSensor(llama, main_info, host, key))
+    # 1. /metrics — one sensor per labelled series. Added as they appear, since
+    # swapping the model or server build behind the same URL changes the set.
+    known: set[str] = set()
+
+    @callback
+    def add_new_metrics() -> None:
+        new = sorted(set(llama.data.get("metrics", {})) - known)
+        if new:
+            known.update(new)
+            async_add_entities(
+                [LlamaMetricSensor(llama, main_info, host, key) for key in new]
+            )
+
+    add_new_metrics()
+    entry.async_on_unload(llama.async_add_listener(add_new_metrics))
 
     # 2. /props — a few informational sensors.
     if props.get("model_alias") is not None:
