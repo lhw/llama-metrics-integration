@@ -149,3 +149,29 @@ async def test_metric_appearing_later_gets_a_sensor(
     state = hass.states.get(entity_id)
     assert float(state.state) == 12
     assert state.attributes["state_class"] == "total_increasing"
+
+
+async def test_throughput_comes_from_counters(
+    hass, loaded_entry, mock_endpoints
+) -> None:
+    """The served gauge is 0 between requests; hold the latest real speed."""
+    coordinator = loaded_entry.runtime_data["llama"]
+    gauge = "llamacpp:predicted_tokens_seconds"
+
+    async def scrape(tokens: float, seconds: float) -> float:
+        mock_endpoints.clear()
+        mock_endpoints.get(
+            f"{LLAMA_URL}/metrics",
+            body=f"{gauge} 0\n"
+            f"llamacpp:tokens_predicted_total {tokens}\n"
+            f"llamacpp:tokens_predicted_seconds_total {seconds}\n",
+        )
+        mock_endpoints.get(f"{LLAMA_URL}/slots", payload=SAMPLE_SLOTS)
+        mock_endpoints.get(f"{LLAMA_URL}/props", payload=SAMPLE_PROPS)
+        await coordinator.async_refresh()
+        return coordinator.data["metrics"][gauge]
+
+    assert await scrape(1350, 14.593) == 100  # new work since the last poll
+    assert await scrape(1350, 14.593) == 100  # idle: held
+    assert await scrape(80, 2) == 40  # restart: average since start
+    assert await scrape(0, 0) == 0  # restart with no work yet

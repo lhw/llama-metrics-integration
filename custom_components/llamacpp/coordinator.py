@@ -39,6 +39,21 @@ _PROM_LINE = re.compile(
 )
 
 
+# Throughput gauge -> the (tokens, seconds) counters it is derived from. Recent
+# llama.cpp averages the served gauge over the window between two scrapes, so it
+# reads 0 on most polls, and any other scraper steals the sample.
+_RATES = {
+    "llamacpp:prompt_tokens_seconds": (
+        "llamacpp:prompt_tokens_total",
+        "llamacpp:prompt_seconds_total",
+    ),
+    "llamacpp:predicted_tokens_seconds": (
+        "llamacpp:tokens_predicted_total",
+        "llamacpp:tokens_predicted_seconds_total",
+    ),
+}
+
+
 def parse_prometheus(text: str) -> dict[str, float]:
     """Parse prometheus text into ``{full_key: value}``.
 
@@ -146,6 +161,27 @@ class LlamaCPPCoordinator(_BaseCoordinator):
             entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
         )
         super().__init__(hass, entry, f"llamacpp {self.base_url}", int(scan_interval))
+        self._counters: dict[str, tuple[float, float]] = {}
+        self._rates: dict[str, float] = {}
+
+    def _derive_rates(self, metrics: dict[str, float]) -> None:
+        """Replace the throughput gauges with the speed of the latest work.
+
+        The last value is held while idle. The first sample, and the first after
+        a server restart, is the average since the server started.
+        """
+        for gauge, (tokens_key, seconds_key) in _RATES.items():
+            if not {gauge, tokens_key, seconds_key} <= metrics.keys():
+                continue
+            tokens, seconds = metrics[tokens_key], metrics[seconds_key]
+            last_tokens, last_seconds = self._counters.get(gauge, (0.0, 0.0))
+            if tokens < last_tokens or seconds < last_seconds:
+                last_tokens = last_seconds = 0.0
+                self._rates.pop(gauge, None)
+            self._counters[gauge] = (tokens, seconds)
+            if tokens > last_tokens and seconds > last_seconds:
+                self._rates[gauge] = (tokens - last_tokens) / (seconds - last_seconds)
+            metrics[gauge] = self._rates.get(gauge, 0.0)
 
     async def _async_update_data(self) -> dict[str, Any]:
         base = self.base_url
@@ -153,6 +189,7 @@ class LlamaCPPCoordinator(_BaseCoordinator):
         # failure here marks the whole device unavailable.
         metrics_text = await self._async_get_text(base + PATH_METRICS)
         metrics = parse_prometheus(metrics_text)
+        self._derive_rates(metrics)
 
         slots_raw, props = await asyncio.gather(
             self._async_get_json_optional(base + PATH_SLOTS),
