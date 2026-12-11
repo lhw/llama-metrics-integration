@@ -9,7 +9,7 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntity,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -109,8 +109,7 @@ async def async_setup_entry(
     """Create the model-sleeping and per-slot binary sensors."""
     runtime = entry.runtime_data
     llama: LlamaCPPCoordinator = runtime["llama"]
-    data = llama.data
-    props = data.get("props", {})
+    props = llama.data.get("props", {})
     host = host_of(entry)
     main_info = _main_device_info(host, props, llama.base_url)
 
@@ -119,32 +118,46 @@ async def async_setup_entry(
         LlamaSleepingBinary(llama, main_info, host),
     ]
 
-    for slot in data.get("slots", []):
-        slot_id = slot.get("id")
-        slot_info = _slot_device_info(host, slot_id)
-        if "is_processing" in slot:
-            entities.append(
-                SlotBinary(
-                    llama,
-                    slot_info,
-                    host,
-                    slot_id,
-                    "is_processing",
-                    "Active",
-                    BinarySensorDeviceClass.RUNNING,
-                )
-            )
-        if "speculative" in slot:
-            entities.append(
-                SlotBinary(
-                    llama,
-                    slot_info,
-                    host,
-                    slot_id,
-                    "speculative",
-                    "Speculative",
-                    BinarySensorDeviceClass.RUNNING,
-                )
-            )
-
     async_add_entities(entities)
+
+    # Slots are added as they appear: a router loads models after setup.
+    known_slots: set[Any] = set()
+
+    @callback
+    def add_new_slots() -> None:
+        new: list[BinarySensorEntity] = []
+        for slot in llama.data.get("slots", []):
+            slot_id = slot.get("id")
+            if slot_id in known_slots:
+                continue
+            known_slots.add(slot_id)
+            slot_info = _slot_device_info(host, slot_id)
+            if "is_processing" in slot:
+                new.append(
+                    SlotBinary(
+                        llama,
+                        slot_info,
+                        host,
+                        slot_id,
+                        "is_processing",
+                        "Active",
+                        BinarySensorDeviceClass.RUNNING,
+                    )
+                )
+            if "speculative" in slot:
+                new.append(
+                    SlotBinary(
+                        llama,
+                        slot_info,
+                        host,
+                        slot_id,
+                        "speculative",
+                        "Speculative",
+                        BinarySensorDeviceClass.RUNNING,
+                    )
+                )
+        if new:
+            async_add_entities(new)
+
+    add_new_slots()
+    entry.async_on_unload(llama.async_add_listener(add_new_slots))
