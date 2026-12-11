@@ -66,6 +66,10 @@ A bare `host:port` is accepted and defaults to `http://`. The GPU URL and pollin
 
 The headline metrics — throughput, token/time totals, and GPU utilization, memory, temperature, and power — are surfaced by default. The high-churn diagnostics (speculative decode, prompt cache, KV tail, request/slot gauges, SM clock, fan, …) are **diagnostic and disabled by default** to avoid state spam; enable any you want from the entity registry.
 
+## Router mode
+
+Servers started in router mode (`--models-preset` / `--models-dir`) work with the same URL. The integration reads `/models` and polls the loaded model with `?model=…&autoload=false`, so polling never loads or swaps models. The **Model** sensor shows the loaded model, or `none`; metric sensors are unknown while nothing is loaded. Counters restart when the router swaps models. If several models are loaded at once, one of them is reported. The server still needs `--metrics`.
+
 ## Development
 
 Dependency management uses [uv](https://docs.astral.sh/uv/) (`uv.lock` is committed):

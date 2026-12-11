@@ -59,7 +59,9 @@ def _main_device_info(
         "identifiers": {(DOMAIN, host)},
         "name": f"llama.cpp {host}",
         "manufacturer": "llama.cpp",
-        "model": props.get("model_alias"),
+        "model": "router"
+        if props.get("role") == "router"
+        else props.get("model_alias"),
         "sw_version": props.get("build_info"),
         "configuration_url": base_url or None,
     }
@@ -238,25 +240,40 @@ async def async_setup_entry(
     add_new_metrics()
     entry.async_on_unload(llama.async_add_listener(add_new_metrics))
 
-    # 2. /props — a few informational sensors.
-    if props.get("model_alias") is not None:
+    # 2. /props — a few informational sensors. A router may have no model loaded
+    # yet, so it gets all of them up front.
+    if llama.router or props.get("model_alias") is not None:
         entities.append(LlamaInfoSensor(llama, main_info, host, "model_alias", "Model"))
-    if props.get("model_ftype") is not None:
+    if llama.router or props.get("model_ftype") is not None:
         entities.append(
             LlamaInfoSensor(llama, main_info, host, "model_ftype", "Model type")
         )
-    if props.get("total_slots") is not None:
+    if llama.router or props.get("total_slots") is not None:
         entities.append(LlamaInfoSensor(llama, main_info, host, "total_slots", "Slots"))
 
     # 3. /slots — a subdevice per slot, with sensors for the fields it serves.
-    for slot in data.get("slots", []):
-        slot_id = slot.get("id")
-        slot_info = _slot_device_info(host, slot_id)
-        for attr, name, unit in SLOT_SENSOR_DEFS:
-            if attr in slot:
-                entities.append(
-                    SlotSensor(llama, slot_info, host, slot_id, attr, name, unit)
-                )
+    # Added as they appear (a router loads models after setup).
+    known_slots: set[Any] = set()
+
+    @callback
+    def add_new_slots() -> None:
+        new: list[SensorEntity] = []
+        for slot in llama.data.get("slots", []):
+            slot_id = slot.get("id")
+            if slot_id in known_slots:
+                continue
+            known_slots.add(slot_id)
+            slot_info = _slot_device_info(host, slot_id)
+            new.extend(
+                SlotSensor(llama, slot_info, host, slot_id, attr, name, unit)
+                for attr, name, unit in SLOT_SENSOR_DEFS
+                if attr in slot
+            )
+        if new:
+            async_add_entities(new)
+
+    add_new_slots()
+    entry.async_on_unload(llama.async_add_listener(add_new_slots))
 
     # 4. GPU — separate device when configured.
     if gpu is not None:

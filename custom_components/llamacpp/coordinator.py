@@ -22,7 +22,9 @@ from .const import (
     CONF_LLAMA_URL,
     CONF_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
+    NO_MODEL,
     PATH_METRICS,
+    PATH_MODELS,
     PATH_PROPS,
     PATH_SLOTS,
 )
@@ -91,6 +93,22 @@ def split_metric_key(key: str) -> tuple[str, dict[str, str]]:
     return name, labels
 
 
+def is_router_props(props: Any) -> bool:
+    """Whether a ``/props`` payload comes from a router-mode server."""
+    return isinstance(props, dict) and props.get("role") == "router"
+
+
+def loaded_models(payload: Any) -> list[str]:
+    """IDs of the models a router currently holds in memory."""
+    if not isinstance(payload, dict):
+        return []
+    return [
+        model["id"]
+        for model in payload.get("data", [])
+        if (model.get("status") or {}).get("value") in ("loaded", "sleeping")
+    ]
+
+
 class _BaseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Shared aiohttp plumbing and offline backoff for both coordinators."""
 
@@ -138,13 +156,17 @@ class _BaseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._note_success()
         return text
 
-    async def _async_get_json_optional(self, url: str) -> Any:
+    async def _async_get_json_optional(
+        self, url: str, params: dict[str, str] | None = None
+    ) -> Any:
         """Fetch JSON, returning ``None`` instead of failing on any error.
 
         ``/slots`` is a list and the rest are dicts; callers filter by type.
         """
         try:
-            async with self.session.get(url, timeout=CLIENT_TIMEOUT) as resp:
+            async with self.session.get(
+                url, params=params, timeout=CLIENT_TIMEOUT
+            ) as resp:
                 resp.raise_for_status()
                 return await resp.json()
         except (TimeoutError, aiohttp.ClientError):
@@ -152,7 +174,12 @@ class _BaseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
 
 class LlamaCPPCoordinator(_BaseCoordinator):
-    """Poll a llama.cpp server: /metrics, /slots, /props."""
+    """Poll a llama.cpp server: /metrics, /slots, /props.
+
+    A router-mode server needs ``?model=`` on all three, so the loaded model is
+    looked up first. ``autoload=false`` keeps polling from loading or swapping
+    models.
+    """
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.base_url = entry.data[CONF_LLAMA_URL].rstrip("/")
@@ -163,6 +190,8 @@ class LlamaCPPCoordinator(_BaseCoordinator):
         super().__init__(hass, entry, f"llamacpp {self.base_url}", int(scan_interval))
         self._counters: dict[str, tuple[float, float]] = {}
         self._rates: dict[str, float] = {}
+        self.router = False
+        self._model: str | None = None
 
     def _derive_rates(self, metrics: dict[str, float]) -> None:
         """Replace the throughput gauges with the speed of the latest work.
@@ -185,23 +214,83 @@ class LlamaCPPCoordinator(_BaseCoordinator):
 
     async def _async_update_data(self) -> dict[str, Any]:
         base = self.base_url
+        if self.router:
+            props = await self._async_get_json_optional(base + PATH_PROPS)
+            if is_router_props(props):
+                self._note_success()
+                return await self._async_update_router(props)
+            # Unreachable, or restarted as a single-model server.
+            self.router = props is None
         # /metrics is required: without it there is nothing to show, so a
         # failure here marks the whole device unavailable.
-        metrics_text = await self._async_get_text(base + PATH_METRICS)
+        try:
+            metrics_text = await self._async_get_text(base + PATH_METRICS)
+        except UpdateFailed:
+            props = await self._async_get_json_optional(base + PATH_PROPS)
+            if not is_router_props(props):
+                raise
+            self.router = True
+            self._note_success()
+            return await self._async_update_router(props)
+        return await self._async_collect(metrics_text, None)
+
+    async def _async_update_router(self, router: dict[str, Any]) -> dict[str, Any]:
+        """Collect the data of whichever model the router has loaded."""
+        base = self.base_url
+        models = await self._async_get_json_optional(base + PATH_MODELS)
+        if models is None:
+            raise UpdateFailed(
+                f"Error communicating with {base}{PATH_MODELS}",
+                retry_after=self._next_retry_after(),
+            )
+        loaded = loaded_models(models)
+        idle = {
+            "metrics": {},
+            "slots": [],
+            "props": {
+                "role": "router",
+                "model_alias": NO_MODEL,
+                "build_info": router.get("build_info"),
+            },
+        }
+        if not loaded:
+            return idle
+        # Stay on the same model while it is loaded (routers may hold several).
+        model = self._model if self._model in loaded else loaded[0]
+        if model != self._model:
+            self._model = model
+            self._counters.clear()
+            self._rates.clear()
+        params = {"model": model, "autoload": "false"}
+        try:
+            async with self.session.get(
+                base + PATH_METRICS, params=params, timeout=CLIENT_TIMEOUT
+            ) as resp:
+                if resp.status == 400:  # unloaded since /models was read
+                    return idle
+                resp.raise_for_status()
+                metrics_text = await resp.text()
+        except (TimeoutError, aiohttp.ClientError) as err:
+            raise UpdateFailed(f"Error fetching metrics for {model}: {err}") from err
+        return await self._async_collect(metrics_text, params)
+
+    async def _async_collect(
+        self, metrics_text: str, params: dict[str, str] | None
+    ) -> dict[str, Any]:
+        base = self.base_url
         metrics = parse_prometheus(metrics_text)
         self._derive_rates(metrics)
 
         slots_raw, props = await asyncio.gather(
-            self._async_get_json_optional(base + PATH_SLOTS),
-            self._async_get_json_optional(base + PATH_PROPS),
+            self._async_get_json_optional(base + PATH_SLOTS, params),
+            self._async_get_json_optional(base + PATH_PROPS, params),
         )
         slots = slots_raw if isinstance(slots_raw, list) else []
 
-        return {
-            "metrics": metrics,
-            "slots": slots,
-            "props": props or {},
-        }
+        props = props or {}
+        if params:
+            props = {**props, "role": "router"}
+        return {"metrics": metrics, "slots": slots, "props": props}
 
 
 class GpuCoordinator(_BaseCoordinator):

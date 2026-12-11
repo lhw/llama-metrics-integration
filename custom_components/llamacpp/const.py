@@ -27,6 +27,11 @@ MIN_SCAN_INTERVAL = 5
 PATH_METRICS = "/metrics"
 PATH_SLOTS = "/slots"
 PATH_PROPS = "/props"
+PATH_MODELS = "/models"
+
+# Router mode serves several models behind one URL. State of the "Model" sensor
+# while the router has none loaded.
+NO_MODEL = "none"
 
 
 @dataclass(frozen=True)
